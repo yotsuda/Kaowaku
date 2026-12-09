@@ -32,6 +32,36 @@
   #drop { position: absolute; inset: 24px; border: 3px dashed #aaa; border-radius: 12px; display: flex; align-items: center; justify-content: center; flex-direction: column; color: #777; font-size: 18px; pointer-events: none; }
   #drop.hidden { display: none; }
   body.dragging #drop { display: flex; border-color: var(--accent); color: var(--accent); background: rgba(47,125,225,.06); }
+  .only-narrow { display: none; }
+
+  /* スマホ：写真を上に大きく、操作は下にまとめる。できあがりの画像は出さない */
+  @media (max-width: 760px) {
+    html, body { height: 100dvh; }
+    body { display: flex; flex-direction: column; }
+    main { order: 1; flex: 1; min-height: 0; }
+    aside {
+      order: 2; flex: none; overflow: visible; padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+      border-right: 0; border-top: 1px solid #ddd;
+      display: grid; grid-template-columns: 1fr 1fr; gap: 6px 8px; align-items: center;
+    }
+    section { margin: 0; }
+    label, .help, #preview, .only-wide { display: none; }
+    .only-narrow { display: block; }
+    .brand { margin: 0; gap: 8px; }
+    .brand svg { width: 26px; height: 26px; }
+    .brand h1 { font-size: 17px; }
+    .brand p { display: none; }
+    .sec-spec { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 9.5em; gap: 8px; align-items: center; }
+    .mm { margin-top: 0; }
+    .sec-info, .sec-save, .mhelp { grid-column: 1 / -1; }
+    .sec-save { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .sec-save .note { grid-column: 1 / -1; text-align: center; }
+    button { margin-bottom: 0; padding: 10px 6px; }
+    select, input[type=number] { font-size: 16px; padding: 6px 4px; } /* 16px 未満だと iOS が拡大してしまう */
+    .info { margin: 0; font-size: 11px; line-height: 1.4; }
+    .mhelp { font-size: 11px; color: #777; margin: 0; text-align: center; }
+    #drop { inset: 12px; font-size: 16px; text-align: center; pointer-events: none; }
+  }
 </style>
 </head>
 <body>
@@ -53,7 +83,7 @@
     <input id="file" type="file" accept="image/*" hidden>
   </section>
 
-  <section>
+  <section class="sec-spec">
     <label for="preset">規格</label>
     <select id="preset"></select>
     <div class="mm">
@@ -62,19 +92,21 @@
     </div>
   </section>
 
-  <section>
+  <section class="sec-info">
     <label>できあがり</label>
     <canvas id="preview"></canvas>
     <p class="info" id="info"></p>
   </section>
 
-  <section>
+  <section class="sec-save">
     <button id="save" class="primary" disabled>切り抜いて保存</button>
-    <button id="saveL" disabled>L判に並べて保存（印刷用）</button>
-    <p class="note">写真はこの PC の中だけで処理します。どこにも送りません。</p>
+    <button id="saveL" disabled>L判に並べて保存<span class="only-wide">（印刷用）</span></button>
+    <p class="note">写真はこの端末の中だけで処理します。どこにも送りません。</p>
   </section>
 
-  <section>
+  <p class="mhelp only-narrow">角や辺をドラッグで大きさ、中をドラッグで移動、2本指でも拡大・縮小</p>
+
+  <section class="only-wide">
     <label>操作</label>
     <ul class="help">
       <li>枠の角や辺の中央をドラッグ：比率を保ったまま大きさを変える</li>
@@ -89,7 +121,10 @@
 
 <main>
   <canvas id="stage"></canvas>
-  <div id="drop">写真をここにドロップ<br><small>または左の「写真を開く…」</small></div>
+  <div id="drop">
+    <span class="only-wide">写真をここにドロップ<br><small>または左の「写真を開く…」</small></span>
+    <span class="only-narrow">ここをタップして写真を開く</span>
+  </div>
 </main>
 
 <script>
@@ -106,7 +141,10 @@ const DPI = 300;
 const MM_PER_INCH = 25.4;
 const L_SHEET = { w: 89, h: 127 };   // L判（mm）
 const SHEET_MARGIN = 4, SHEET_GAP = 3; // mm
-const HANDLE_PX = 12;                // 角をつかめる範囲（画面の px）
+// 指で触る端末では、つまみを大きく描き、広い範囲でつかめるようにする
+const COARSE = matchMedia('(pointer: coarse)').matches;
+const HANDLE_PX = COARSE ? 26 : 12;  // つまみをつかめる範囲（画面の px、中心からの距離）
+const HANDLE_DRAW = COARSE ? 18 : 12; // つまみの描く大きさ
 const MIN_FRAME = 40;                // 枠のいちばん小さい幅（元画像の px）
 
 const $ = id => document.getElementById(id);
@@ -203,7 +241,7 @@ function layout() {
   stage.width = Math.round(r.width * dpr); stage.height = Math.round(r.height * dpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   if (!state.img) return;
-  const pad = 24;
+  const pad = r.width < 500 ? 14 : 24;
   const s = Math.min((r.width - pad * 2) / state.img.naturalWidth, (r.height - pad * 2) / state.img.naturalHeight);
   state.view = { s, ox: (r.width - state.img.naturalWidth * s) / 2, oy: (r.height - state.img.naturalHeight * s) / 2 };
 }
@@ -251,7 +289,7 @@ function render() {
   // つまみ（四隅と4辺の中央）
   ctx.fillStyle = '#fff'; ctx.strokeStyle = '#2f7de1'; ctx.lineWidth = 2;
   for (const c of handles()) {
-    ctx.beginPath(); ctx.rect(c.sx - 6, c.sy - 6, 12, 12); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.rect(c.sx - HANDLE_DRAW / 2, c.sy - HANDLE_DRAW / 2, HANDLE_DRAW, HANDLE_DRAW); ctx.fill(); ctx.stroke();
   }
   renderPreview();
 }
@@ -281,7 +319,16 @@ function handles() {
     return { i, j, sx: sp.x, sy: sp.y };
   });
 }
-const handleAt = p => handles().find(c => Math.abs(c.sx - p.x) <= HANDLE_PX && Math.abs(c.sy - p.y) <= HANDLE_PX);
+// 範囲に入るつまみのうち、いちばん近いもの（枠が小さいと指の範囲が重なるため）
+function handleAt(p) {
+  let best = null, bestD = Infinity;
+  for (const c of handles()) {
+    const dx = Math.abs(c.sx - p.x), dy = Math.abs(c.sy - p.y);
+    if (dx > HANDLE_PX || dy > HANDLE_PX) continue;
+    if (dx + dy < bestD) { best = c; bestD = dx + dy; }
+  }
+  return best;
+}
 
 function renderPreview() {
   const pw = preview.clientWidth || 260;
@@ -307,9 +354,23 @@ function alertInfo(msg) { $('info').innerHTML = `<span class="warn">${msg}</span
 // ---------- 操作 ----------
 function localPoint(e) { const r = stage.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
 
+// 画面に触れている指（2本になったら、指の間の広さで枠の大きさを変える）
+const pointers = new Map();
+const fingerSpan = () => { const [a, b] = [...pointers.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+
+stage.addEventListener('click', () => { if (!state.img) $('file').click(); });
+
 stage.addEventListener('pointerdown', e => {
   if (!state.img) return;
   const p = localPoint(e), f = state.frame;
+  pointers.set(e.pointerId, p);
+  stage.setPointerCapture(e.pointerId);
+  e.preventDefault();
+  if (pointers.size === 2) {
+    state.drag = { mode: 'pinch', span: fingerSpan(), w: f.w, cx: f.x + f.w / 2, cy: f.y + f.h / 2 };
+    return;
+  }
+  if (pointers.size > 2) return;
   const hit = handleAt(p);
   if (hit) {
     // 反対側（角なら対角の角、辺なら向かいの辺の中央）を固定して大きさを変える
@@ -320,16 +381,18 @@ stage.addEventListener('pointerdown', e => {
     if (q.x < f.x || q.x > f.x + f.w || q.y < f.y || q.y > f.y + f.h) return;
     state.drag = { mode: 'move', start: q, fx: f.x, fy: f.y };
   }
-  stage.setPointerCapture(e.pointerId);
-  e.preventDefault();
 });
 
 stage.addEventListener('pointermove', e => {
   if (!state.img) return;
   const p = localPoint(e), d = state.drag, f = state.frame;
+  if (pointers.has(e.pointerId)) pointers.set(e.pointerId, p);
   if (!d) { stage.style.cursor = cursorAt(p); return; }
   const q = toImage(p.x, p.y);
-  if (d.mode === 'move') {
+  if (d.mode === 'pinch') {
+    if (pointers.size < 2) return;
+    setFrameSize(d.w * fingerSpan() / d.span, d.cx, d.cy);
+  } else if (d.mode === 'move') {
     f.x = d.fx + (q.x - d.start.x); f.y = d.fy + (q.y - d.start.y);
     clampPos(f);
   } else {
@@ -346,7 +409,8 @@ stage.addEventListener('pointermove', e => {
   }
   render();
 });
-const endDrag = () => { state.drag = null; };
+// 指を1本でも離したら操作を終える（2本指の途中で1本離しても、残りの指で枠が飛ばないように）
+const endDrag = e => { pointers.delete(e.pointerId); state.drag = null; };
 stage.addEventListener('pointerup', endDrag);
 stage.addEventListener('pointercancel', endDrag);
 
