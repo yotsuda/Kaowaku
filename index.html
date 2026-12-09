@@ -63,7 +63,7 @@
   <section>
     <label>操作</label>
     <ul class="help">
-      <li>枠の角をドラッグ：比率を保ったまま大きさを変える</li>
+      <li>枠の角や辺の中央をドラッグ：比率を保ったまま大きさを変える</li>
       <li>枠の中をドラッグ：枠を動かす</li>
       <li>マウスホイール：枠を拡大・縮小</li>
       <li>矢印キー：1 ずつ動かす（Shift で 10）</li>
@@ -221,33 +221,53 @@ function render() {
 
   // 目安の線
   const p = state.preset;
-  ctx.setLineDash([6, 5]); ctx.lineWidth = 1.5;
-  ctx.strokeStyle = 'rgba(255,220,60,.95)';
+  // 背景が明るくても暗くても見えるよう、線は暗い下地の上に黄色の点線、字は暗い札の上に置く
   for (const [t, label] of [[p.top, '頭のてっぺん'], [p.chin, 'あご']]) {
     const y = a.y + h * t;
+    ctx.setLineDash([]); ctx.lineWidth = 3.5; ctx.strokeStyle = 'rgba(0,0,0,.55)';
     ctx.beginPath(); ctx.moveTo(a.x, y); ctx.lineTo(a.x + w, y); ctx.stroke();
-    ctx.font = '12px "Yu Gothic UI", sans-serif'; ctx.fillStyle = 'rgba(255,220,60,.95)';
-    ctx.fillText(label, a.x + 6, y - 4);
+    ctx.setLineDash([6, 5]); ctx.lineWidth = 1.5; ctx.strokeStyle = '#ffd83c';
+    ctx.beginPath(); ctx.moveTo(a.x, y); ctx.lineTo(a.x + w, y); ctx.stroke();
+    drawLabel(label, a.x + 6, y);
   }
   ctx.strokeStyle = 'rgba(255,255,255,.6)';
   ctx.beginPath(); ctx.moveTo(a.x + w / 2, a.y); ctx.lineTo(a.x + w / 2, a.y + h); ctx.stroke();
   ctx.setLineDash([]);
 
-  // 角のつまみ
+  // つまみ（四隅と4辺の中央）
   ctx.fillStyle = '#fff'; ctx.strokeStyle = '#2f7de1'; ctx.lineWidth = 2;
-  for (const c of corners()) {
+  for (const c of handles()) {
     ctx.beginPath(); ctx.rect(c.sx - 6, c.sy - 6, 12, 12); ctx.fill(); ctx.stroke();
   }
   renderPreview();
 }
 
-function corners() {
+// 線のすぐ上に、暗い札に白い字で名前を書く
+function drawLabel(text, x, lineY) {
+  ctx.setLineDash([]);
+  ctx.font = 'bold 13px "Yu Gothic UI", sans-serif';
+  const padX = 6, boxH = 20;
+  const boxW = ctx.measureText(text).width + padX * 2;
+  const y = lineY - boxH - 3;
+  ctx.fillStyle = 'rgba(0,0,0,.72)';
+  ctx.beginPath(); ctx.roundRect(x, y, boxW, boxH, 4); ctx.fill();
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke(); // 黒い髪の上でも札の形が見える
+  ctx.fillStyle = '#fff';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, x + padX, y + boxH / 2 + 1);
+  ctx.textBaseline = 'alphabetic';
+}
+
+// i, j は枠の中の位置（0 = 左・上、0.5 = 中央、1 = 右・下）
+const HANDLE_POS = [[0, 0], [0.5, 0], [1, 0], [0, 0.5], [1, 0.5], [0, 1], [0.5, 1], [1, 1]];
+function handles() {
   const f = state.frame;
-  return [[0, 0], [1, 0], [0, 1], [1, 1]].map(([i, j]) => {
-    const x = f.x + f.w * i, y = f.y + f.h * j, sp = toScreen(x, y);
-    return { i, j, x, y, sx: sp.x, sy: sp.y };
+  return HANDLE_POS.map(([i, j]) => {
+    const sp = toScreen(f.x + f.w * i, f.y + f.h * j);
+    return { i, j, sx: sp.x, sy: sp.y };
   });
 }
+const handleAt = p => handles().find(c => Math.abs(c.sx - p.x) <= HANDLE_PX && Math.abs(c.sy - p.y) <= HANDLE_PX);
 
 function renderPreview() {
   const pw = preview.clientWidth || 260;
@@ -276,11 +296,11 @@ function localPoint(e) { const r = stage.getBoundingClientRect(); return { x: e.
 stage.addEventListener('pointerdown', e => {
   if (!state.img) return;
   const p = localPoint(e), f = state.frame;
-  const hit = corners().find(c => Math.abs(c.sx - p.x) <= HANDLE_PX && Math.abs(c.sy - p.y) <= HANDLE_PX);
+  const hit = handleAt(p);
   if (hit) {
-    // 対角の角を固定して大きさを変える
+    // 反対側（角なら対角の角、辺なら向かいの辺の中央）を固定して大きさを変える
     const anchor = { x: f.x + f.w * (1 - hit.i), y: f.y + f.h * (1 - hit.j) };
-    state.drag = { mode: 'resize', anchor, dx: hit.i ? 1 : -1, dy: hit.j ? 1 : -1 };
+    state.drag = { mode: 'resize', anchor, dx: Math.sign(hit.i - 0.5), dy: Math.sign(hit.j - 0.5) };
   } else {
     const q = toImage(p.x, p.y);
     if (q.x < f.x || q.x > f.x + f.w || q.y < f.y || q.y > f.y + f.h) return;
@@ -299,14 +319,16 @@ stage.addEventListener('pointermove', e => {
     f.x = d.fx + (q.x - d.start.x); f.y = d.fy + (q.y - d.start.y);
     clampPos(f);
   } else {
-    const r = ratio(), a = d.anchor, img = state.img;
-    let w = Math.max((q.x - a.x) * d.dx, (q.y - a.y) * d.dy * r, MIN_FRAME);
-    const roomX = d.dx > 0 ? img.naturalWidth - a.x : a.x;
-    const roomY = d.dy > 0 ? img.naturalHeight - a.y : a.y;
-    w = Math.min(w, roomX, roomY * r);
+    // dx, dy：つまみが固定点のどちらにあるか（-1, 1）。0 は辺の中央で、その向きには中央を保って伸びる
+    const r = ratio(), a = d.anchor, W = state.img.naturalWidth, H = state.img.naturalHeight;
+    const wants = [MIN_FRAME];
+    if (d.dx) wants.push((q.x - a.x) * d.dx);
+    if (d.dy) wants.push((q.y - a.y) * d.dy * r);
+    const room = (dir, at, size) => dir > 0 ? size - at : dir < 0 ? at : 2 * Math.min(at, size - at);
+    const w = Math.min(Math.max(...wants), room(d.dx, a.x, W), room(d.dy, a.y, H) * r);
     f.w = w; f.h = w / r;
-    f.x = d.dx > 0 ? a.x : a.x - w;
-    f.y = d.dy > 0 ? a.y : a.y - f.h;
+    f.x = d.dx > 0 ? a.x : d.dx < 0 ? a.x - f.w : a.x - f.w / 2;
+    f.y = d.dy > 0 ? a.y : d.dy < 0 ? a.y - f.h : a.y - f.h / 2;
   }
   render();
 });
@@ -315,8 +337,12 @@ stage.addEventListener('pointerup', endDrag);
 stage.addEventListener('pointercancel', endDrag);
 
 function cursorAt(p) {
-  const c = corners().find(c => Math.abs(c.sx - p.x) <= HANDLE_PX && Math.abs(c.sy - p.y) <= HANDLE_PX);
-  if (c) return c.i === c.j ? 'nwse-resize' : 'nesw-resize';
+  const c = handleAt(p);
+  if (c) {
+    if (c.i === 0.5) return 'ns-resize';
+    if (c.j === 0.5) return 'ew-resize';
+    return c.i === c.j ? 'nwse-resize' : 'nesw-resize';
+  }
   const q = toImage(p.x, p.y), f = state.frame;
   return (q.x >= f.x && q.x <= f.x + f.w && q.y >= f.y && q.y <= f.y + f.h) ? 'move' : 'default';
 }
