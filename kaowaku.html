@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kaowaku（顔枠）</title>
+<style>
+  :root { --side: 300px; --accent: #2f7de1; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font-family: "Yu Gothic UI", "Meiryo", sans-serif; color: #222; background: #f3f3f3; }
+  body { display: grid; grid-template-columns: var(--side) 1fr; }
+  aside { padding: 16px; background: #fff; border-right: 1px solid #ddd; overflow-y: auto; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { font-size: 12px; color: #666; margin: 0 0 16px; }
+  section { margin-bottom: 18px; }
+  label { display: block; font-size: 13px; margin-bottom: 4px; color: #444; }
+  select, input[type=number] { width: 100%; padding: 6px; font-size: 14px; }
+  .mm { display: grid; grid-template-columns: 1fr auto 1fr auto; gap: 6px; align-items: center; margin-top: 8px; font-size: 13px; }
+  button { width: 100%; padding: 9px; font-size: 14px; margin-bottom: 8px; border: 1px solid #bbb; background: #fafafa; border-radius: 6px; cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button:disabled { opacity: .45; cursor: default; }
+  #preview { width: 100%; border: 1px solid #ccc; background: #fff; display: block; }
+  .info { font-size: 12px; color: #555; line-height: 1.6; }
+  .warn { color: #c0392b; font-weight: bold; }
+  .help { font-size: 12px; color: #666; line-height: 1.7; padding-left: 18px; margin: 0; }
+  main { position: relative; overflow: hidden; }
+  #stage { width: 100%; height: 100%; display: block; touch-action: none; }
+  #drop { position: absolute; inset: 24px; border: 3px dashed #aaa; border-radius: 12px; display: flex; align-items: center; justify-content: center; flex-direction: column; color: #777; font-size: 18px; pointer-events: none; }
+  #drop.hidden { display: none; }
+  body.dragging #drop { display: flex; border-color: var(--accent); color: var(--accent); background: rgba(47,125,225,.06); }
+</style>
+</head>
+<body>
+<aside>
+  <h1>Kaowaku（顔枠）</h1>
+  <p class="sub">写真はこの PC の中だけで処理します。どこにも送りません。</p>
+
+  <section>
+    <button id="open">写真を開く…</button>
+    <input id="file" type="file" accept="image/*" hidden>
+  </section>
+
+  <section>
+    <label for="preset">規格</label>
+    <select id="preset"></select>
+    <div class="mm">
+      <input id="mmW" type="number" min="5" max="200" step="1"> <span>×</span>
+      <input id="mmH" type="number" min="5" max="200" step="1"> <span>mm</span>
+    </div>
+  </section>
+
+  <section>
+    <label>できあがり</label>
+    <canvas id="preview"></canvas>
+    <p class="info" id="info"></p>
+  </section>
+
+  <section>
+    <button id="save" class="primary" disabled>切り抜いて保存</button>
+    <button id="saveL" disabled>L判に並べて保存（印刷用）</button>
+  </section>
+
+  <section>
+    <label>操作</label>
+    <ul class="help">
+      <li>枠の角をドラッグ：比率を保ったまま大きさを変える</li>
+      <li>枠の中をドラッグ：枠を動かす</li>
+      <li>マウスホイール：枠を拡大・縮小</li>
+      <li>矢印キー：1 ずつ動かす（Shift で 10）</li>
+      <li>＋ / −：少しずつ拡大・縮小</li>
+      <li>点線の「頭のてっぺん」と「あご」に頭を合わせると、規格の目安の大きさになります</li>
+    </ul>
+  </section>
+</aside>
+
+<main>
+  <canvas id="stage"></canvas>
+  <div id="drop">写真をここにドロップ<br><small>または左の「写真を開く…」</small></div>
+</main>
+
+<script>
+'use strict';
+
+// 規格。top と chin は、枠の高さに対する「頭のてっぺん」と「あご」の位置（目安）。
+const PRESETS = [
+  { name: '履歴書・一般（30×40mm, 3:4）', w: 30, h: 40, top: 0.07, chin: 0.69 },
+  { name: 'パスポート・マイナンバー（35×45mm）', w: 35, h: 45, top: 4 / 45, chin: 38 / 45 },
+  { name: '運転免許（24×30mm）', w: 24, h: 30, top: 0.08, chin: 0.75 },
+  { name: '自由（mm を入力）', w: 30, h: 40, top: 0.07, chin: 0.69, custom: true },
+];
+const DPI = 300;
+const MM_PER_INCH = 25.4;
+const L_SHEET = { w: 89, h: 127 };   // L判（mm）
+const SHEET_MARGIN = 4, SHEET_GAP = 3; // mm
+const HANDLE_PX = 12;                // 角をつかめる範囲（画面の px）
+const MIN_FRAME = 40;                // 枠のいちばん小さい幅（元画像の px）
+
+const $ = id => document.getElementById(id);
+const stage = $('stage'), ctx = stage.getContext('2d');
+const preview = $('preview'), pctx = preview.getContext('2d');
+
+const state = {
+  img: null, name: 'photo',
+  preset: PRESETS[0], mmW: 30, mmH: 40,
+  frame: null,                // { x, y, w, h }（元画像の px）
+  view: { s: 1, ox: 0, oy: 0 }, // 画面 = 元画像 * s + o
+  drag: null,
+};
+
+const ratio = () => state.mmW / state.mmH;
+const outSize = () => ({ w: Math.round(state.mmW / MM_PER_INCH * DPI), h: Math.round(state.mmH / MM_PER_INCH * DPI) });
+
+// ---------- 規格 ----------
+for (const [i, p] of PRESETS.entries()) {
+  const o = document.createElement('option');
+  o.value = i; o.textContent = p.name;
+  $('preset').appendChild(o);
+}
+function applyPreset(i) {
+  const p = PRESETS[i];
+  state.preset = p;
+  if (!p.custom) { state.mmW = p.w; state.mmH = p.h; }
+  $('mmW').value = state.mmW; $('mmH').value = state.mmH;
+  refitFrameRatio();
+}
+$('preset').addEventListener('change', e => applyPreset(+e.target.value));
+for (const id of ['mmW', 'mmH']) {
+  $(id).addEventListener('input', () => {
+    const w = +$('mmW').value, h = +$('mmH').value;
+    if (!(w >= 5 && h >= 5)) return;
+    const custom = PRESETS.findIndex(p => p.custom);
+    if (!state.preset.custom) { $('preset').value = custom; state.preset = PRESETS[custom]; }
+    state.mmW = w; state.mmH = h;
+    refitFrameRatio();
+  });
+}
+
+// ---------- 写真を開く ----------
+$('open').addEventListener('click', () => $('file').click());
+$('file').addEventListener('change', e => { if (e.target.files[0]) load(e.target.files[0]); e.target.value = ''; });
+addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('dragging'); });
+addEventListener('dragleave', e => { if (e.target === document.documentElement || !e.relatedTarget) document.body.classList.remove('dragging'); });
+addEventListener('drop', e => {
+  e.preventDefault(); document.body.classList.remove('dragging');
+  const f = [...e.dataTransfer.files].find(f => f.type.startsWith('image/'));
+  if (f) load(f);
+});
+
+async function load(file) {
+  const img = new Image();
+  img.src = URL.createObjectURL(file);
+  try { await img.decode(); } catch { alertInfo('この写真は開けませんでした。'); return; }
+  // ブラウザが EXIF の向きを反映済み（naturalWidth/Height も回転後の値）。
+  state.img = img;
+  state.name = file.name.replace(/\.[^.]+$/, '');
+  const fh = img.naturalHeight * 0.8;
+  state.frame = { w: 0, h: 0, x: 0, y: 0 };
+  setFrameSize(fh * ratio(), img.naturalWidth / 2, img.naturalHeight / 2);
+  $('drop').classList.add('hidden');
+  $('save').disabled = $('saveL').disabled = false;
+  layout(); render();
+}
+
+// ---------- 枠の計算（元画像の px） ----------
+function maxFrameW() { return Math.min(state.img.naturalWidth, state.img.naturalHeight * ratio()); }
+function clampPos(f) {
+  f.x = Math.min(Math.max(f.x, 0), state.img.naturalWidth - f.w);
+  f.y = Math.min(Math.max(f.y, 0), state.img.naturalHeight - f.h);
+}
+function setFrameSize(w, cx, cy) {
+  const f = state.frame;
+  f.w = Math.min(Math.max(w, MIN_FRAME), maxFrameW());
+  f.h = f.w / ratio();
+  f.x = cx - f.w / 2; f.y = cy - f.h / 2;
+  clampPos(f);
+}
+function refitFrameRatio() {
+  if (!state.img) { render(); return; }
+  const f = state.frame;
+  // 高さと中心を保って比率だけ変える
+  setFrameSize(f.h * ratio(), f.x + f.w / 2, f.y + f.h / 2);
+  render();
+}
+
+// ---------- 画面の配置 ----------
+function layout() {
+  const dpr = devicePixelRatio || 1;
+  const r = stage.getBoundingClientRect();
+  stage.width = Math.round(r.width * dpr); stage.height = Math.round(r.height * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (!state.img) return;
+  const pad = 24;
+  const s = Math.min((r.width - pad * 2) / state.img.naturalWidth, (r.height - pad * 2) / state.img.naturalHeight);
+  state.view = { s, ox: (r.width - state.img.naturalWidth * s) / 2, oy: (r.height - state.img.naturalHeight * s) / 2 };
+}
+new ResizeObserver(() => { layout(); render(); }).observe(stage);
+
+const toScreen = (x, y) => ({ x: x * state.view.s + state.view.ox, y: y * state.view.s + state.view.oy });
+const toImage = (x, y) => ({ x: (x - state.view.ox) / state.view.s, y: (y - state.view.oy) / state.view.s });
+
+// ---------- 描画 ----------
+function render() {
+  const r = stage.getBoundingClientRect();
+  ctx.clearRect(0, 0, r.width, r.height);
+  if (!state.img) { renderPreview(); return; }
+  const { s, ox, oy } = state.view, img = state.img, f = state.frame;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, ox, oy, img.naturalWidth * s, img.naturalHeight * s);
+
+  const a = toScreen(f.x, f.y), w = f.w * s, h = f.h * s;
+  // 枠の外を暗く
+  ctx.fillStyle = 'rgba(0,0,0,.5)';
+  ctx.beginPath();
+  ctx.rect(ox, oy, img.naturalWidth * s, img.naturalHeight * s);
+  ctx.rect(a.x, a.y, w, h);
+  ctx.fill('evenodd'); // 枠の部分は穴になる
+
+  // 枠
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.setLineDash([]);
+  ctx.strokeRect(a.x, a.y, w, h);
+
+  // 目安の線
+  const p = state.preset;
+  ctx.setLineDash([6, 5]); ctx.lineWidth = 1.5;
+  ctx.strokeStyle = 'rgba(255,220,60,.95)';
+  for (const [t, label] of [[p.top, '頭のてっぺん'], [p.chin, 'あご']]) {
+    const y = a.y + h * t;
+    ctx.beginPath(); ctx.moveTo(a.x, y); ctx.lineTo(a.x + w, y); ctx.stroke();
+    ctx.font = '12px "Yu Gothic UI", sans-serif'; ctx.fillStyle = 'rgba(255,220,60,.95)';
+    ctx.fillText(label, a.x + 6, y - 4);
+  }
+  ctx.strokeStyle = 'rgba(255,255,255,.6)';
+  ctx.beginPath(); ctx.moveTo(a.x + w / 2, a.y); ctx.lineTo(a.x + w / 2, a.y + h); ctx.stroke();
+  ctx.setLineDash([]);
+
+  // 角のつまみ
+  ctx.fillStyle = '#fff'; ctx.strokeStyle = '#2f7de1'; ctx.lineWidth = 2;
+  for (const c of corners()) {
+    ctx.beginPath(); ctx.rect(c.sx - 6, c.sy - 6, 12, 12); ctx.fill(); ctx.stroke();
+  }
+  renderPreview();
+}
+
+function corners() {
+  const f = state.frame;
+  return [[0, 0], [1, 0], [0, 1], [1, 1]].map(([i, j]) => {
+    const x = f.x + f.w * i, y = f.y + f.h * j, sp = toScreen(x, y);
+    return { i, j, x, y, sx: sp.x, sy: sp.y };
+  });
+}
+
+function renderPreview() {
+  const pw = preview.clientWidth || 260;
+  const ph = Math.round(pw / ratio());
+  const dpr = devicePixelRatio || 1;
+  preview.width = Math.round(pw * dpr); preview.height = Math.round(ph * dpr);
+  preview.style.height = ph + 'px';
+  pctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  pctx.fillStyle = '#fff'; pctx.fillRect(0, 0, pw, ph);
+  const o = outSize();
+  let text = `出力：${state.mmW}×${state.mmH}mm（${o.w}×${o.h} px, ${DPI}dpi）`;
+  if (state.img) {
+    const f = state.frame;
+    pctx.imageSmoothingQuality = 'high';
+    pctx.drawImage(state.img, f.x, f.y, f.w, f.h, 0, 0, pw, ph);
+    text += `<br>枠：${Math.round(f.w)}×${Math.round(f.h)} px（元の写真）`;
+    if (f.w < o.w) text += `<br><span class="warn">枠が出力より小さいので、印刷すると少しぼやけます。</span>`;
+  }
+  $('info').innerHTML = text;
+}
+function alertInfo(msg) { $('info').innerHTML = `<span class="warn">${msg}</span>`; }
+
+// ---------- 操作 ----------
+function localPoint(e) { const r = stage.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+
+stage.addEventListener('pointerdown', e => {
+  if (!state.img) return;
+  const p = localPoint(e), f = state.frame;
+  const hit = corners().find(c => Math.abs(c.sx - p.x) <= HANDLE_PX && Math.abs(c.sy - p.y) <= HANDLE_PX);
+  if (hit) {
+    // 対角の角を固定して大きさを変える
+    const anchor = { x: f.x + f.w * (1 - hit.i), y: f.y + f.h * (1 - hit.j) };
+    state.drag = { mode: 'resize', anchor, dx: hit.i ? 1 : -1, dy: hit.j ? 1 : -1 };
+  } else {
+    const q = toImage(p.x, p.y);
+    if (q.x < f.x || q.x > f.x + f.w || q.y < f.y || q.y > f.y + f.h) return;
+    state.drag = { mode: 'move', start: q, fx: f.x, fy: f.y };
+  }
+  stage.setPointerCapture(e.pointerId);
+  e.preventDefault();
+});
+
+stage.addEventListener('pointermove', e => {
+  if (!state.img) return;
+  const p = localPoint(e), d = state.drag, f = state.frame;
+  if (!d) { stage.style.cursor = cursorAt(p); return; }
+  const q = toImage(p.x, p.y);
+  if (d.mode === 'move') {
+    f.x = d.fx + (q.x - d.start.x); f.y = d.fy + (q.y - d.start.y);
+    clampPos(f);
+  } else {
+    const r = ratio(), a = d.anchor, img = state.img;
+    let w = Math.max((q.x - a.x) * d.dx, (q.y - a.y) * d.dy * r, MIN_FRAME);
+    const roomX = d.dx > 0 ? img.naturalWidth - a.x : a.x;
+    const roomY = d.dy > 0 ? img.naturalHeight - a.y : a.y;
+    w = Math.min(w, roomX, roomY * r);
+    f.w = w; f.h = w / r;
+    f.x = d.dx > 0 ? a.x : a.x - w;
+    f.y = d.dy > 0 ? a.y : a.y - f.h;
+  }
+  render();
+});
+const endDrag = () => { state.drag = null; };
+stage.addEventListener('pointerup', endDrag);
+stage.addEventListener('pointercancel', endDrag);
+
+function cursorAt(p) {
+  const c = corners().find(c => Math.abs(c.sx - p.x) <= HANDLE_PX && Math.abs(c.sy - p.y) <= HANDLE_PX);
+  if (c) return c.i === c.j ? 'nwse-resize' : 'nesw-resize';
+  const q = toImage(p.x, p.y), f = state.frame;
+  return (q.x >= f.x && q.x <= f.x + f.w && q.y >= f.y && q.y <= f.y + f.h) ? 'move' : 'default';
+}
+
+function zoomFrame(factor) {
+  const f = state.frame;
+  setFrameSize(f.w * factor, f.x + f.w / 2, f.y + f.h / 2);
+  render();
+}
+stage.addEventListener('wheel', e => {
+  if (!state.img) return;
+  e.preventDefault();
+  zoomFrame(e.deltaY > 0 ? 1.03 : 1 / 1.03);
+}, { passive: false });
+
+addEventListener('keydown', e => {
+  if (!state.img || e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  const f = state.frame, step = e.shiftKey ? 10 : 1;
+  const moves = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] };
+  if (moves[e.key]) {
+    f.x += moves[e.key][0]; f.y += moves[e.key][1]; clampPos(f); render(); e.preventDefault();
+  } else if (e.key === '+' || e.key === ';') { zoomFrame(1.01); }
+  else if (e.key === '-') { zoomFrame(1 / 1.01); }
+});
+
+// ---------- 保存 ----------
+function cropCanvas() {
+  const o = outSize(), f = state.frame;
+  const c = document.createElement('canvas');
+  c.width = o.w; c.height = o.h;
+  const g = c.getContext('2d');
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(state.img, f.x, f.y, f.w, f.h, 0, 0, o.w, o.h);
+  return c;
+}
+
+function sheetCanvas() {
+  const px = mm => Math.round(mm / MM_PER_INCH * DPI);
+  const W = px(L_SHEET.w), H = px(L_SHEET.h);
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
+  const pw = state.mmW, ph = state.mmH;
+  const cols = Math.floor((L_SHEET.w - SHEET_MARGIN * 2 + SHEET_GAP) / (pw + SHEET_GAP));
+  const rows = Math.floor((L_SHEET.h - SHEET_MARGIN * 2 + SHEET_GAP) / (ph + SHEET_GAP));
+  if (cols < 1 || rows < 1) return null;
+  const gridW = cols * pw + (cols - 1) * SHEET_GAP, gridH = rows * ph + (rows - 1) * SHEET_GAP;
+  const x0 = (L_SHEET.w - gridW) / 2, y0 = (L_SHEET.h - gridH) / 2;
+  const one = cropCanvas();
+  g.strokeStyle = '#bbb'; g.lineWidth = 1;
+  for (let r = 0; r < rows; r++) for (let k = 0; k < cols; k++) {
+    const x = px(x0 + k * (pw + SHEET_GAP)), y = px(y0 + r * (ph + SHEET_GAP));
+    g.drawImage(one, x, y, px(pw), px(ph));
+    g.strokeRect(x - 2.5, y - 2.5, px(pw) + 5, px(ph) + 5); // 切るときの目印
+  }
+  return c;
+}
+
+// canvas が書く JPEG の JFIF に 300dpi を書き込む（印刷の大きさが mm どおりになる）
+function setJpegDpi(bytes) {
+  const isJfif = bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF && bytes[3] === 0xE0 &&
+    String.fromCharCode(...bytes.slice(6, 11)) === 'JFIF\0';
+  if (!isJfif) return bytes;
+  bytes[13] = 1; // 単位は dpi
+  bytes[14] = DPI >> 8; bytes[15] = DPI & 0xFF;
+  bytes[16] = DPI >> 8; bytes[17] = DPI & 0xFF;
+  return bytes;
+}
+
+function download(canvas, filename) {
+  canvas.toBlob(async blob => {
+    const bytes = setJpegDpi(new Uint8Array(await blob.arrayBuffer()));
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = filename; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }, 'image/jpeg', 0.95);
+}
+
+const sizeTag = () => `${state.mmW}x${state.mmH}mm`;
+$('save').addEventListener('click', () => download(cropCanvas(), `${state.name}_${sizeTag()}.jpg`));
+$('saveL').addEventListener('click', () => {
+  const c = sheetCanvas();
+  if (!c) { alertInfo('この大きさは L判に入りません。'); return; }
+  download(c, `${state.name}_${sizeTag()}_L判.jpg`);
+});
+
+applyPreset(0);
+</script>
+</body>
+</html>
