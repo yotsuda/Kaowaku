@@ -100,7 +100,8 @@
 
   <section class="sec-save">
     <button id="save" class="primary" disabled>切り抜いて保存</button>
-    <button id="saveL" disabled>L判に並べて保存<span class="only-wide">（印刷用）</span></button>
+    <button id="saveA4" disabled>A4 に並べて保存<span class="only-wide">（3つの規格・PDF）</span></button>
+    <p class="note only-wide">A4 は、点線に合わせた頭の位置から、履歴書・パスポート・運転免許の大きさに自動で切り抜いて並べます。印刷は「実際のサイズ」「100%」で。</p>
     <p class="note">写真はこの端末の中だけで処理します。どこにも送りません。</p>
   </section>
 
@@ -139,8 +140,6 @@ const PRESETS = [
 ];
 const DPI = 300;
 const MM_PER_INCH = 25.4;
-const L_SHEET = { w: 89, h: 127 };   // L判（mm）
-const SHEET_MARGIN = 4, SHEET_GAP = 3; // mm
 // 指で触る端末では、つまみを大きく描き、広い範囲でつかめるようにする
 const COARSE = matchMedia('(pointer: coarse)').matches;
 const HANDLE_PX = COARSE ? 26 : 12;  // つまみをつかめる範囲（画面の px、中心からの距離）
@@ -209,7 +208,7 @@ async function load(file) {
   state.frame = { w: 0, h: 0, x: 0, y: 0 };
   setFrameSize(fh * ratio(), img.naturalWidth / 2, img.naturalHeight / 2);
   $('drop').classList.add('hidden');
-  $('save').disabled = $('saveL').disabled = false;
+  $('save').disabled = $('saveA4').disabled = false;
   layout(); render();
 }
 
@@ -457,27 +456,100 @@ function cropCanvas() {
   return c;
 }
 
-function sheetCanvas() {
-  const px = mm => Math.round(mm / MM_PER_INCH * DPI);
-  const W = px(L_SHEET.w), H = px(L_SHEET.h);
+// ---------- A4 に3つの規格を並べる ----------
+const mmPx = mm => Math.round(mm / MM_PER_INCH * DPI);
+
+// 今の枠で「頭のてっぺん」と「あご」の線に頭を合わせてある前提で、規格 p の枠を求める。
+// 頭の位置（てっぺんとあごの高さ）と左右の中心は同じまま、p の目安の線に合う大きさにする。
+function frameFor(p) {
+  const f = state.frame, cur = state.preset;
+  const topY = f.y + f.h * cur.top, chinY = f.y + f.h * cur.chin, cx = f.x + f.w / 2;
+  const h = (chinY - topY) / (p.chin - p.top), w = h * p.w / p.h;
+  return { x: cx - w / 2, y: topY - h * p.top, w, h };
+}
+const outsideImage = fr => fr.x < -0.5 || fr.y < -0.5 ||
+  fr.x + fr.w > state.img.naturalWidth + 0.5 || fr.y + fr.h > state.img.naturalHeight + 0.5;
+
+// 写真の外にはみ出したところは白で埋める
+function cropTo(fr, outW, outH) {
   const c = document.createElement('canvas');
-  c.width = W; c.height = H;
+  c.width = outW; c.height = outH;
   const g = c.getContext('2d');
-  g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
-  const pw = state.mmW, ph = state.mmH;
-  const cols = Math.floor((L_SHEET.w - SHEET_MARGIN * 2 + SHEET_GAP) / (pw + SHEET_GAP));
-  const rows = Math.floor((L_SHEET.h - SHEET_MARGIN * 2 + SHEET_GAP) / (ph + SHEET_GAP));
-  if (cols < 1 || rows < 1) return null;
-  const gridW = cols * pw + (cols - 1) * SHEET_GAP, gridH = rows * ph + (rows - 1) * SHEET_GAP;
-  const x0 = (L_SHEET.w - gridW) / 2, y0 = (L_SHEET.h - gridH) / 2;
-  const one = cropCanvas();
-  g.strokeStyle = '#bbb'; g.lineWidth = 1;
-  for (let r = 0; r < rows; r++) for (let k = 0; k < cols; k++) {
-    const x = px(x0 + k * (pw + SHEET_GAP)), y = px(y0 + r * (ph + SHEET_GAP));
-    g.drawImage(one, x, y, px(pw), px(ph));
-    g.strokeRect(x - 2.5, y - 2.5, px(pw) + 5, px(ph) + 5); // 切るときの目印
-  }
+  g.fillStyle = '#fff'; g.fillRect(0, 0, outW, outH);
+  g.imageSmoothingQuality = 'high';
+  const s = outW / fr.w;
+  g.drawImage(state.img, -fr.x * s, -fr.y * s, state.img.naturalWidth * s, state.img.naturalHeight * s);
   return c;
+}
+
+const A4 = { w: 210, h: 297 };       // mm
+const A4_MARGIN = 8, A4_GAP = 3;     // mm
+const A4_ROWS = 2;                   // 規格ごとの段の数
+const A4_LABEL = 6;                  // 規格名の行の高さ（mm）
+const A4_RULER = 12;                 // 下の物差しの欄の高さ（mm）
+
+function a4Sheet() {
+  const c = document.createElement('canvas');
+  c.width = mmPx(A4.w); c.height = mmPx(A4.h);
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  const font = mm => `${mmPx(mm)}px "Yu Gothic UI", "Meiryo", sans-serif`;
+  const usableW = A4.w - A4_MARGIN * 2;
+  const kinds = PRESETS.filter(p => !p.custom);
+  const blockH = p => A4_LABEL + A4_ROWS * p.h + (A4_ROWS - 1) * A4_GAP;
+  const used = kinds.reduce((sum, p) => sum + blockH(p), 0);
+  const spacing = (A4.h - A4_MARGIN * 2 - A4_RULER - used) / kinds.length; // 余りを規格の間に配る
+  const clipped = [];
+  let y = A4_MARGIN;
+  for (const p of kinds) {
+    const fr = frameFor(p);
+    if (outsideImage(fr)) clipped.push(p.name.replace(/（.*/, ''));
+    const one = cropTo(fr, mmPx(p.w), mmPx(p.h));
+    g.fillStyle = '#333'; g.font = font(3.2); g.textBaseline = 'top';
+    g.fillText(`${p.name.replace(/（.*/, '')}　${p.w}×${p.h}mm`, mmPx(A4_MARGIN), mmPx(y));
+    const cols = Math.floor((usableW + A4_GAP) / (p.w + A4_GAP));
+    const gridW = cols * p.w + (cols - 1) * A4_GAP;
+    const x0 = (A4.w - gridW) / 2;
+    g.strokeStyle = '#bbb'; g.lineWidth = 2;
+    for (let r = 0; r < A4_ROWS; r++) for (let k = 0; k < cols; k++) {
+      const x = mmPx(x0 + k * (p.w + A4_GAP)), yy = mmPx(y + A4_LABEL + r * (p.h + A4_GAP));
+      g.drawImage(one, x, yy, mmPx(p.w), mmPx(p.h));
+      g.strokeRect(x - 4, yy - 4, mmPx(p.w) + 8, mmPx(p.h) + 8); // 切るときの目印
+    }
+    y += blockH(p) + spacing;
+  }
+  // 物差し：印刷して、この線が 5cm なら写真も正しい大きさ
+  const ry = mmPx(A4.h - A4_MARGIN - 4), rx = mmPx(A4_MARGIN);
+  g.strokeStyle = '#000'; g.lineWidth = 3;
+  g.beginPath(); g.moveTo(rx, ry); g.lineTo(rx + mmPx(50), ry); g.stroke();
+  for (let mm = 0; mm <= 50; mm++) {
+    const len = mm % 10 === 0 ? 3 : mm % 5 === 0 ? 2 : 1.2;
+    g.lineWidth = mm % 10 === 0 ? 3 : 2;
+    g.beginPath(); g.moveTo(rx + mmPx(mm), ry); g.lineTo(rx + mmPx(mm), ry - mmPx(len)); g.stroke();
+  }
+  g.fillStyle = '#333'; g.font = font(3); g.textBaseline = 'middle';
+  g.fillText('← この線が 5cm なら、写真は規格どおりの大きさです（「実際のサイズ」「100%」で印刷）', rx + mmPx(53), ry - mmPx(1.5));
+  return { canvas: c, clipped };
+}
+
+// JPEG 1枚を A4 1ページいっぱいに置いた PDF を作る。紙の大きさを PDF が持つので、100% で印刷すれば mm どおりになる
+function jpegToA4Pdf(jpeg, pxW, pxH) {
+  const ptW = (A4.w / MM_PER_INCH * 72).toFixed(2), ptH = (A4.h / MM_PER_INCH * 72).toFixed(2);
+  const enc = new TextEncoder(), parts = [], offsets = [];
+  let length = 0;
+  const put = x => { const b = typeof x === 'string' ? enc.encode(x) : x; parts.push(b); length += b.length; };
+  const obj = (n, body) => { offsets[n] = length; put(`${n} 0 obj\n`); for (const b of body) put(b); put('\nendobj\n'); };
+  const content = `q ${ptW} 0 0 ${ptH} 0 0 cm /Im0 Do Q`;
+  put('%PDF-1.4\n');
+  obj(1, ['<< /Type /Catalog /Pages 2 0 R >>']);
+  obj(2, ['<< /Type /Pages /Kids [3 0 R] /Count 1 >>']);
+  obj(3, [`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${ptW} ${ptH}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>`]);
+  obj(4, [`<< /Type /XObject /Subtype /Image /Width ${pxW} /Height ${pxH} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>\nstream\n`, jpeg, '\nendstream']);
+  obj(5, [`<< /Length ${content.length} >>\nstream\n${content}\nendstream`]);
+  const xref = length;
+  put(`xref\n0 6\n0000000000 65535 f \n${offsets.slice(1).map(o => String(o).padStart(10, '0') + ' 00000 n \n').join('')}`);
+  put(`trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  return new Blob(parts, { type: 'application/pdf' });
 }
 
 // canvas が書く JPEG の JFIF に 300dpi を書き込む（印刷の大きさが mm どおりになる）
@@ -491,22 +563,23 @@ function setJpegDpi(bytes) {
   return bytes;
 }
 
-function download(canvas, filename) {
-  canvas.toBlob(async blob => {
-    const bytes = setJpegDpi(new Uint8Array(await blob.arrayBuffer()));
-    const url = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
-    const a = document.createElement('a');
-    a.href = url; a.download = filename; a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
-  }, 'image/jpeg', 0.95);
+const jpegBytes = canvas => new Promise(resolve => canvas.toBlob(async blob =>
+  resolve(setJpegDpi(new Uint8Array(await blob.arrayBuffer()))), 'image/jpeg', 0.95));
+
+function saveBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
 const sizeTag = () => `${state.mmW}x${state.mmH}mm`;
-$('save').addEventListener('click', () => download(cropCanvas(), `${state.name}_${sizeTag()}.jpg`));
-$('saveL').addEventListener('click', () => {
-  const c = sheetCanvas();
-  if (!c) { alertInfo('この大きさは L判に入りません。'); return; }
-  download(c, `${state.name}_${sizeTag()}_L判.jpg`);
+$('save').addEventListener('click', async () =>
+  saveBlob(new Blob([await jpegBytes(cropCanvas())], { type: 'image/jpeg' }), `${state.name}_${sizeTag()}.jpg`));
+$('saveA4').addEventListener('click', async () => {
+  const { canvas, clipped } = a4Sheet();
+  saveBlob(jpegToA4Pdf(await jpegBytes(canvas), canvas.width, canvas.height), `${state.name}_A4.pdf`);
+  if (clipped.length) alertInfo(`${clipped.join('・')}は写真の端が足りず、白で埋めたところがあります。頭の上や肩まで写った写真だときれいに切れます。`);
 });
 
 applyPreset(0);
