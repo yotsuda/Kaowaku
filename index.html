@@ -33,6 +33,9 @@
   #drop.hidden { display: none; }
   body.dragging #drop { display: flex; border-color: var(--accent); color: var(--accent); background: rgba(47,125,225,.06); }
   .only-narrow { display: none; }
+  .counts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 4px 0 8px; }
+  .counts label { margin: 0; font-size: 11px; color: #666; display: flex; flex-direction: column; gap: 2px; }
+  .counts input { width: 100%; padding: 4px; font-size: 14px; }
 
   /* スマホ：写真を上に大きく、操作は下にまとめる。できあがりの画像は出さない */
   @media (max-width: 760px) {
@@ -55,7 +58,10 @@
     .mm { margin-top: 0; }
     .sec-info, .sec-save, .mhelp { grid-column: 1 / -1; }
     .sec-save { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-    .sec-save .note { grid-column: 1 / -1; text-align: center; }
+    .sec-save .note { grid-column: 1 / -1; text-align: center; order: 4; }
+    .counts { grid-column: 1 / -1; order: 3; margin: 0; }
+    .counts label { display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 4px; font-size: 11px; white-space: nowrap; }
+    .counts input { font-size: 16px; padding: 3px; width: 3em; flex: none; }
     button { margin-bottom: 0; padding: 10px 6px; }
     select, input[type=number] { font-size: 16px; padding: 6px 4px; } /* 16px 未満だと iOS が拡大してしまう */
     .info { margin: 0; font-size: 11px; line-height: 1.4; }
@@ -100,6 +106,7 @@
 
   <section class="sec-save">
     <button id="save" class="primary" disabled>切り抜いて保存</button>
+    <div class="counts" id="counts" title="A4 に並べる枚数（0 でその規格は並べない）"></div>
     <button id="saveA4" disabled>A4 に並べて保存<span class="only-wide">（3つの規格・PDF）</span></button>
     <p class="note only-wide">A4 は、点線に合わせた頭の位置から、履歴書・パスポート・運転免許の大きさに自動で切り抜いて並べます。印刷は「実際のサイズ」「100%」で。</p>
     <p class="note">写真はこの端末の中だけで処理します。どこにも送りません。</p>
@@ -484,42 +491,55 @@ function cropTo(fr, outW, outH) {
 
 const A4 = { w: 210, h: 297 };       // mm
 const A4_MARGIN = 8, A4_GAP = 3;     // mm
-const A4_ROWS = 2;                   // 規格ごとの段の数
 const A4_LABEL = 6;                  // 規格名の行の高さ（mm）
-const A4_RULER = 12;                 // 下の物差しの欄の高さ（mm）
+const A4_SPACING = 6;                // 規格と規格の間（mm）
+const A4_MAX_ROWS = 2;               // 規格ごとの段の上限（3つとも上限まで並べても A4 に入る）
+const shortName = p => p.name.replace(/（.*/, '');
+const a4Cols = p => Math.floor((A4.w - A4_MARGIN * 2 + A4_GAP) / (p.w + A4_GAP));
+const a4Max = p => a4Cols(p) * A4_MAX_ROWS;
 
+// 規格ごとの枚数。トナーを無駄にしないよう少なめを既定にし、変えた数はこの端末に覚えておく
+const A4_KINDS = PRESETS.filter(p => !p.custom);
+const A4_DEFAULT_COUNTS = [4, 2, 2]; // 履歴書、パスポート・マイナンバー、運転免許
+const COUNTS_KEY = 'kaowaku.a4counts';
+const a4Counts = (() => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(COUNTS_KEY));
+    if (Array.isArray(saved) && saved.length === A4_KINDS.length) return saved;
+  } catch {}
+  return [...A4_DEFAULT_COUNTS];
+})();
+
+// 印刷する写真を上から詰めて置く（下の余った紙はほかのことに使える）
 function a4Sheet() {
   const c = document.createElement('canvas');
   c.width = mmPx(A4.w); c.height = mmPx(A4.h);
   const g = c.getContext('2d');
   g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
   const font = mm => `${mmPx(mm)}px "Yu Gothic UI", "Meiryo", sans-serif`;
-  const usableW = A4.w - A4_MARGIN * 2;
-  const kinds = PRESETS.filter(p => !p.custom);
-  const blockH = p => A4_LABEL + A4_ROWS * p.h + (A4_ROWS - 1) * A4_GAP;
-  const used = kinds.reduce((sum, p) => sum + blockH(p), 0);
-  const spacing = (A4.h - A4_MARGIN * 2 - A4_RULER - used) / kinds.length; // 余りを規格の間に配る
   const clipped = [];
   let y = A4_MARGIN;
-  for (const p of kinds) {
+  A4_KINDS.forEach((p, i) => {
+    const n = Math.min(a4Counts[i], a4Max(p));
+    if (n <= 0) return;
     const fr = frameFor(p);
-    if (outsideImage(fr)) clipped.push(p.name.replace(/（.*/, ''));
+    if (outsideImage(fr)) clipped.push(shortName(p));
     const one = cropTo(fr, mmPx(p.w), mmPx(p.h));
     g.fillStyle = '#333'; g.font = font(3.2); g.textBaseline = 'top';
-    g.fillText(`${p.name.replace(/（.*/, '')}　${p.w}×${p.h}mm`, mmPx(A4_MARGIN), mmPx(y));
-    const cols = Math.floor((usableW + A4_GAP) / (p.w + A4_GAP));
-    const gridW = cols * p.w + (cols - 1) * A4_GAP;
-    const x0 = (A4.w - gridW) / 2;
+    g.fillText(`${shortName(p)}　${p.w}×${p.h}mm`, mmPx(A4_MARGIN), mmPx(y));
+    const cols = a4Cols(p);
     g.strokeStyle = '#bbb'; g.lineWidth = 2;
-    for (let r = 0; r < A4_ROWS; r++) for (let k = 0; k < cols; k++) {
-      const x = mmPx(x0 + k * (p.w + A4_GAP)), yy = mmPx(y + A4_LABEL + r * (p.h + A4_GAP));
+    for (let k = 0; k < n; k++) {
+      const x = mmPx(A4_MARGIN + (k % cols) * (p.w + A4_GAP));
+      const yy = mmPx(y + A4_LABEL + Math.floor(k / cols) * (p.h + A4_GAP));
       g.drawImage(one, x, yy, mmPx(p.w), mmPx(p.h));
       g.strokeRect(x - 4, yy - 4, mmPx(p.w) + 8, mmPx(p.h) + 8); // 切るときの目印
     }
-    y += blockH(p) + spacing;
-  }
-  // 物差し：印刷して、この線が 5cm なら写真も正しい大きさ
-  const ry = mmPx(A4.h - A4_MARGIN - 4), rx = mmPx(A4_MARGIN);
+    const rows = Math.ceil(n / cols);
+    y += A4_LABEL + rows * p.h + (rows - 1) * A4_GAP + A4_SPACING;
+  });
+  // 物差し：印刷して、この線が 5cm なら写真も正しい大きさ。写真のすぐ下に置く
+  const ry = mmPx(y + 4), rx = mmPx(A4_MARGIN);
   g.strokeStyle = '#000'; g.lineWidth = 3;
   g.beginPath(); g.moveTo(rx, ry); g.lineTo(rx + mmPx(50), ry); g.stroke();
   for (let mm = 0; mm <= 50; mm++) {
@@ -576,7 +596,24 @@ function saveBlob(blob, filename) {
 const sizeTag = () => `${state.mmW}x${state.mmH}mm`;
 $('save').addEventListener('click', async () =>
   saveBlob(new Blob([await jpegBytes(cropCanvas())], { type: 'image/jpeg' }), `${state.name}_${sizeTag()}.jpg`));
+// A4 の枚数の欄
+A4_KINDS.forEach((p, i) => {
+  const label = document.createElement('label');
+  const input = document.createElement('input');
+  Object.assign(input, { type: 'number', min: 0, max: a4Max(p), step: 1, value: a4Counts[i] });
+  input.addEventListener('input', () => {
+    const v = Math.round(+input.value);
+    if (!(v >= 0)) return;
+    a4Counts[i] = Math.min(v, a4Max(p));
+    try { localStorage.setItem(COUNTS_KEY, JSON.stringify(a4Counts)); } catch {}
+  });
+  input.addEventListener('change', () => { input.value = a4Counts[i]; });
+  label.append(`${shortName(p).replace('・一般', '').replace('・マイナンバー', '')}`, input);
+  $('counts').appendChild(label);
+});
+
 $('saveA4').addEventListener('click', async () => {
+  if (a4Counts.every(n => n <= 0)) { alertInfo('A4 に並べる枚数がすべて 0 です。'); return; }
   const { canvas, clipped } = a4Sheet();
   saveBlob(jpegToA4Pdf(await jpegBytes(canvas), canvas.width, canvas.height), `${state.name}_A4.pdf`);
   if (clipped.length) alertInfo(`${clipped.join('・')}は写真の端が足りず、白で埋めたところがあります。頭の上や肩まで写った写真だときれいに切れます。`);
