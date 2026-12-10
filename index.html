@@ -33,6 +33,7 @@
   #drop.hidden { display: none; }
   body.dragging #drop { display: flex; border-color: var(--accent); color: var(--accent); background: rgba(47,125,225,.06); }
   .only-narrow { display: none; }
+  .privacy { margin: -10px 0 18px; }
   .sep { border: 0; border-top: 1px solid #e2e2e2; margin: 16px 0 14px; } /* L判（お店）と A4（家）の区切り */
   .counts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 4px 0 8px; }
   .counts label { margin: 0; font-size: 11px; color: #666; display: flex; flex-direction: column; gap: 2px; }
@@ -59,7 +60,7 @@
     .mm { margin-top: 0; }
     .sec-info, .sec-save, .mhelp { grid-column: 1 / -1; }
     .sec-save { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-    .sec-save .note { grid-column: 1 / -1; text-align: center; order: 4; }
+    .privacy { grid-column: 1 / -1; text-align: center; margin: 0; }
     #saveA4 { grid-column: 1 / -1; order: 3; }
     .counts { grid-column: 1 / -1; order: 3; margin: 0; }
     .counts label { display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 4px; font-size: 11px; white-space: nowrap; }
@@ -90,6 +91,7 @@
     <button id="open">写真を開く…</button>
     <input id="file" type="file" accept="image/*" hidden>
   </section>
+  <p class="note privacy">写真はこの端末の中だけで処理します。<br class="only-wide">どこにも送りません。</p>
 
   <section class="sec-spec">
     <label for="preset">規格</label>
@@ -114,7 +116,6 @@
     <button id="saveA4" disabled>A4 に並べて保存<span class="only-wide">（3つの規格・PDF）</span></button>
     <div class="counts" id="counts" title="A4 に並べる枚数（0 でその規格は並べない）"></div>
     <p class="note only-wide">A4 は家のプリンタ向けです。点線に合わせた頭の位置から、履歴書・パスポート・運転免許の大きさに自動で切り抜いて並べます。印刷は「実際のサイズ」「100%」で。</p>
-    <p class="note">写真はこの端末の中だけで処理します。どこにも送りません。</p>
   </section>
 
   <p class="mhelp only-narrow">角や辺をドラッグで大きさ、中をドラッグで移動、2本指でも拡大・縮小</p>
