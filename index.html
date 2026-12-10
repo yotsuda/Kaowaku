@@ -59,6 +59,7 @@
     .sec-info, .sec-save, .mhelp { grid-column: 1 / -1; }
     .sec-save { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
     .sec-save .note { grid-column: 1 / -1; text-align: center; order: 4; }
+    #saveA4 { grid-column: 1 / -1; order: 3; }
     .counts { grid-column: 1 / -1; order: 3; margin: 0; }
     .counts label { display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 4px; font-size: 11px; white-space: nowrap; }
     .counts input { font-size: 16px; padding: 3px; width: 3em; flex: none; }
@@ -106,9 +107,11 @@
 
   <section class="sec-save">
     <button id="save" class="primary" disabled>切り抜いて保存</button>
+    <button id="saveL" disabled>L判に並べて保存<span class="only-wide">（写真屋さん・コンビニ）</span></button>
+    <p class="note only-wide">L判は今の規格だけを並べます。お店では「フチあり」か「トリミングなし」で印刷してください（フチなしだと少し大きくなります）。</p>
     <div class="counts" id="counts" title="A4 に並べる枚数（0 でその規格は並べない）"></div>
     <button id="saveA4" disabled>A4 に並べて保存<span class="only-wide">（3つの規格・PDF）</span></button>
-    <p class="note only-wide">A4 は、点線に合わせた頭の位置から、履歴書・パスポート・運転免許の大きさに自動で切り抜いて並べます。印刷は「実際のサイズ」「100%」で。</p>
+    <p class="note only-wide">A4 は家のプリンタ向けです。点線に合わせた頭の位置から、履歴書・パスポート・運転免許の大きさに自動で切り抜いて並べます。印刷は「実際のサイズ」「100%」で。</p>
     <p class="note">写真はこの端末の中だけで処理します。どこにも送りません。</p>
   </section>
 
@@ -176,10 +179,13 @@ for (const [i, p] of PRESETS.entries()) {
 }
 function applyPreset(i) {
   const p = PRESETS[i];
+  // 頭を点線に合わせてあれば、規格を替えても頭が新しい点線に合うように枠を計算し直す
+  const next = state.img && !p.custom ? frameFor(p) : null;
   state.preset = p;
   if (!p.custom) { state.mmW = p.w; state.mmH = p.h; }
   $('mmW').value = state.mmW; $('mmH').value = state.mmH;
-  refitFrameRatio();
+  if (next) { setFrameSize(next.w, next.x + next.w / 2, next.y + next.h / 2); render(); }
+  else refitFrameRatio();
 }
 $('preset').addEventListener('change', e => applyPreset(+e.target.value));
 for (const id of ['mmW', 'mmH']) {
@@ -215,7 +221,7 @@ async function load(file) {
   state.frame = { w: 0, h: 0, x: 0, y: 0 };
   setFrameSize(fh * ratio(), img.naturalWidth / 2, img.naturalHeight / 2);
   $('drop').classList.add('hidden');
-  $('save').disabled = $('saveA4').disabled = false;
+  $('save').disabled = $('saveL').disabled = $('saveA4').disabled = false;
   layout(); render();
 }
 
@@ -489,6 +495,46 @@ function cropTo(fr, outW, outH) {
   return c;
 }
 
+// ---------- L判に今の規格だけを並べる（写真屋さん・コンビニ向け） ----------
+const L_SHEET = { w: 89, h: 127 };   // mm。画像も L判ぴったりの縦横比にする
+const L_MARGIN = 4, L_GAP = 3;       // mm
+const L_RULER = 7;                   // 下の 1cm の目盛りの欄（mm）
+
+// 1cm の目盛り。印刷後に測って、お店の印刷が拡大されていないか確かめる
+function drawRuler(g, x, y, mm, label) {
+  g.strokeStyle = '#000'; g.lineWidth = 3;
+  g.beginPath(); g.moveTo(x, y); g.lineTo(x + mmPx(mm), y); g.stroke();
+  for (let i = 0; i <= mm; i++) {
+    const len = i % 10 === 0 ? 3 : i % 5 === 0 ? 2 : 1.2;
+    g.lineWidth = i % 10 === 0 ? 3 : 2;
+    g.beginPath(); g.moveTo(x + mmPx(i), y); g.lineTo(x + mmPx(i), y - mmPx(len)); g.stroke();
+  }
+  g.fillStyle = '#333'; g.font = `${mmPx(mm > 20 ? 3 : 2.4)}px "Yu Gothic UI", "Meiryo", sans-serif`; g.textBaseline = 'middle';
+  g.fillText(label, x + mmPx(mm + 2), y - mmPx(1.5));
+}
+
+function lSheet() {
+  const c = document.createElement('canvas');
+  c.width = mmPx(L_SHEET.w); c.height = mmPx(L_SHEET.h);
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  const pw = state.mmW, ph = state.mmH;
+  const cols = Math.floor((L_SHEET.w - L_MARGIN * 2 + L_GAP) / (pw + L_GAP));
+  const rows = Math.floor((L_SHEET.h - L_MARGIN * 2 - L_RULER + L_GAP) / (ph + L_GAP));
+  if (cols < 1 || rows < 1) return null;
+  const gridW = cols * pw + (cols - 1) * L_GAP, gridH = rows * ph + (rows - 1) * L_GAP;
+  const x0 = (L_SHEET.w - gridW) / 2, y0 = (L_SHEET.h - L_RULER - gridH) / 2;
+  const one = cropCanvas();
+  g.strokeStyle = '#bbb'; g.lineWidth = 2;
+  for (let r = 0; r < rows; r++) for (let k = 0; k < cols; k++) {
+    const x = mmPx(x0 + k * (pw + L_GAP)), y = mmPx(y0 + r * (ph + L_GAP));
+    g.drawImage(one, x, y, mmPx(pw), mmPx(ph));
+    g.strokeRect(x - 4, y - 4, mmPx(pw) + 8, mmPx(ph) + 8); // 切るときの目印
+  }
+  drawRuler(g, mmPx(x0), mmPx(L_SHEET.h - L_MARGIN - 1), 10, `← 1cm ・ ${pw}×${ph}mm`);
+  return c;
+}
+
 const A4 = { w: 210, h: 297 };       // mm
 const A4_MARGIN = 8, A4_GAP = 3;     // mm
 const A4_LABEL = 6;                  // 規格名の行の高さ（mm）
@@ -539,16 +585,8 @@ function a4Sheet() {
     y += A4_LABEL + rows * p.h + (rows - 1) * A4_GAP + A4_SPACING;
   });
   // 物差し：印刷して、この線が 5cm なら写真も正しい大きさ。写真のすぐ下に置く
-  const ry = mmPx(y + 4), rx = mmPx(A4_MARGIN);
-  g.strokeStyle = '#000'; g.lineWidth = 3;
-  g.beginPath(); g.moveTo(rx, ry); g.lineTo(rx + mmPx(50), ry); g.stroke();
-  for (let mm = 0; mm <= 50; mm++) {
-    const len = mm % 10 === 0 ? 3 : mm % 5 === 0 ? 2 : 1.2;
-    g.lineWidth = mm % 10 === 0 ? 3 : 2;
-    g.beginPath(); g.moveTo(rx + mmPx(mm), ry); g.lineTo(rx + mmPx(mm), ry - mmPx(len)); g.stroke();
-  }
-  g.fillStyle = '#333'; g.font = font(3); g.textBaseline = 'middle';
-  g.fillText('← この線が 5cm なら、写真は規格どおりの大きさです（「実際のサイズ」「100%」で印刷）', rx + mmPx(53), ry - mmPx(1.5));
+  drawRuler(g, mmPx(A4_MARGIN), mmPx(y + 4), 50,
+    '← この線が 5cm なら、写真は規格どおりの大きさです（「実際のサイズ」「100%」で印刷）');
   return { canvas: c, clipped };
 }
 
@@ -596,6 +634,12 @@ function saveBlob(blob, filename) {
 const sizeTag = () => `${state.mmW}x${state.mmH}mm`;
 $('save').addEventListener('click', async () =>
   saveBlob(new Blob([await jpegBytes(cropCanvas())], { type: 'image/jpeg' }), `${state.name}_${sizeTag()}.jpg`));
+$('saveL').addEventListener('click', async () => {
+  const c = lSheet();
+  if (!c) { alertInfo('この大きさは L判に入りません。'); return; }
+  saveBlob(new Blob([await jpegBytes(c)], { type: 'image/jpeg' }), `${state.name}_${sizeTag()}_L判.jpg`);
+});
+
 // A4 の枚数の欄
 A4_KINDS.forEach((p, i) => {
   const label = document.createElement('label');
