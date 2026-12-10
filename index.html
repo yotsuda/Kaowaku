@@ -33,6 +33,7 @@
   #drop.hidden { display: none; }
   body.dragging #drop { display: flex; border-color: var(--accent); color: var(--accent); background: rgba(47,125,225,.06); }
   .only-narrow { display: none; }
+  .sep { border: 0; border-top: 1px solid #e2e2e2; margin: 16px 0 14px; } /* L判（お店）と A4（家）の区切り */
   .counts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 4px 0 8px; }
   .counts label { margin: 0; font-size: 11px; color: #666; display: flex; flex-direction: column; gap: 2px; }
   .counts input { width: 100%; padding: 4px; font-size: 14px; }
@@ -109,6 +110,7 @@
     <button id="save" class="primary" disabled>切り抜いて保存</button>
     <button id="saveL" disabled>L判に並べて保存<br class="only-wide"><span class="only-wide">（写真屋さん・コンビニ）</span></button>
     <p class="note only-wide">L判は今の規格だけを並べます。お店では「フチあり」か「トリミングなし」で印刷してください（フチなしだと少し大きくなります）。</p>
+    <hr class="sep only-wide">
     <button id="saveA4" disabled>A4 に並べて保存<span class="only-wide">（3つの規格・PDF）</span></button>
     <div class="counts" id="counts" title="A4 に並べる枚数（0 でその規格は並べない）"></div>
     <p class="note only-wide">A4 は家のプリンタ向けです。点線に合わせた頭の位置から、履歴書・パスポート・運転免許の大きさに自動で切り抜いて並べます。印刷は「実際のサイズ」「100%」で。</p>
